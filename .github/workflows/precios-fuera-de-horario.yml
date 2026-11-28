@@ -1,0 +1,54 @@
+name: Precios fuera de horario (barras que Yahoo publica tarde)
+
+# Yahoo publica con 2 a 3 dias de atraso las barras diarias de las acciones que transan poco, y lo hace a cualquier hora, no solo en
+# horario de mercado. Este workflow corre el mismo script de precios cada 3 horas FUERA de la ventana del cron principal (precios.yml:
+# lunes a viernes entre las 11:00 y las 21:55 UTC, disparado desde cron-job.org): de noche y los fines de semana. Asi esas barras se
+# cargan apenas Yahoo las tiene y no el dia habil siguiente.
+#
+# Cada 3 horas y no cada hora a proposito: la fuente ya llega con dias de atraso, correr mas seguido no la adelanta, y cada corrida
+# mantiene despierto el computo de Neon (plan gratis, con cuota) unos 5 minutos.
+#
+# Es el mismo comando que precios.yml y no duplica nada: el codigo vive en el repo privado y solo se escriben las filas que cambian
+# (idempotente). El resumen de apertura/cierre de Telegram solo sale en los minutos exactos de la ventana de mercado, asi que estas
+# corridas no lo repiten; las demas alertas ya deduplican por dia.
+#
+# CONTIENE_TOKEN_DE_SOLO_LECTURA: igual que precios.yml, el PAT de abajo (secrets.PRIVATE_REPO_PAT) debe ser un fine-grained token
+# con acceso SOLO al repo mercado-chile y permiso SOLO "Contents: Read-only". Nada mas.
+
+on:
+  schedule:
+    # Todos los dias a las 23:20, 02:20, 05:20 y 08:20 UTC (la noche, desde justo despues de la ultima corrida del cron principal)
+    - cron: "20 23,2,5,8 * * *"
+    # Sabado y domingo de dia, a las 11:20, 14:20, 17:20 y 20:20 UTC (de lunes a viernes de dia corre precios.yml)
+    - cron: "20 11,14,17,20 * * 0,6"
+  workflow_dispatch:
+
+concurrency:
+  group: precios-fuera-de-horario
+  cancel-in-progress: false
+
+jobs:
+  ingesta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout del repo privado (codigo de verdad)
+        uses: actions/checkout@v4
+        with:
+          repository: cristobalGGg/mercado-chile
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: ingesta/requirements.txt
+
+      - run: pip install -r ingesta/requirements.txt
+
+      - name: Precios y momentum
+        env:
+          DATABASE_URL_INGESTA: ${{ secrets.DATABASE_URL_INGESTA }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python ingesta/cargar.py precios
